@@ -1,6 +1,6 @@
 # Placard Live
 
-Aplicativo Android de análise dos jogos de futebol ao vivo do Placard.
+Aplicativo Android de análise de jogos de futebol ao vivo.
 
 - Lista compacta agrupada por campeonato/país, retângulos mínimos.
 - Probabilidade de golo nos próximos 20 minutos por equipa (verde a maior, vermelho a menor), calculada das quotas 1X2 com modelo de Poisson.
@@ -10,7 +10,9 @@ Aplicativo Android de análise dos jogos de futebol ao vivo do Placard.
 
 ## Honestidade dos dados
 
-O Placard não oferece API pública. A app lê a página pública do Placard numa WebView invisível, como um navegador, e só mostra jogos que consiga ler com equipas, minuto, resultado e quotas reais. Se a leitura falhar, a lista fica vazia e o relógio mostra a idade verdadeira dos dados. Nenhuma percentagem é inventada e nenhuma é garantia de resultado — confirma sempre no Placard antes de apostar.
+O Placard/Playtech não oferece API pública da lista ao vivo: a página é uma aplicação com websocket e a leitura por WebView ficava presa no banner/shell, sem entregar jogos (versões 1.0-1.6). Desde a 1.7 a app lê diretamente por HTTP a fonte pública Live2Sport (JSON gratuito, sem chave), que publica jogos de futebol ao vivo com resultado, minuto e quotas 1X2 de mercado. Só aparecem jogos com minuto, resultado e quotas completos; nada é inventado.
+
+**As quotas são de mercado, não são as quotas do Placard, e a lista pode não coincidir jogo a jogo com a do Placard.** Nenhuma percentagem é garantia de resultado — confirma sempre no Placard antes de apostar.
 
 ## Instalar
 

@@ -8,18 +8,14 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
-import android.webkit.JavascriptInterface
-import android.webkit.WebView
-import android.webkit.CookieManager
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebViewClient
-import android.widget.FrameLayout
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -37,15 +33,13 @@ class MainActivity : Activity() {
     private lateinit var relogio: TextView
     private lateinit var lista: LinearLayout
     private lateinit var estado: TextView
-    private lateinit var web: WebView
+    private lateinit var diag: TextView
     private var ultimaLeitura = 0L
     private var jogos: List<Jogo> = emptyList()
     private var piscar = true
     private var aLer = false
     private var geracao = 0
     private var falhasSeguidas = 0
-    private var ultimoDiag = "sem diagnóstico ainda"
-    private lateinit var diag: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,12 +60,12 @@ class MainActivity : Activity() {
         topo.addView(atualizar)
         raiz.addView(topo)
         estado = TextView(this).apply {
-            text = "A ler os jogos ao vivo do Placard…"; textSize = 11f
+            text = "A ler jogos ao vivo…"; textSize = 11f
             setTextColor(Color.rgb(107, 114, 128)); setPadding(0, dp(2), 0, dp(2))
         }
         raiz.addView(estado)
         diag = TextView(this).apply {
-            text = ""; textSize = 10f; maxLines = 2
+            text = ""; textSize = 10f; maxLines = 3
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(Color.rgb(156, 163, 175)); setPadding(0, dp(1), 0, dp(2))
         }
@@ -80,48 +74,7 @@ class MainActivity : Activity() {
         lista = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(lista)
         raiz.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        // WebView em tamanho real ATRÁS do conteúdo opaco. Antes era GONE 1x1:
-        // sem layout, document.body.innerText vem vazio e a app ficava em
-        // "0 jogos / a ler" para sempre. Agora renderiza como um navegador.
-        web = WebView(this).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.loadWithOverviewMode = true
-            settings.useWideViewPort = true
-            settings.mediaPlaybackRequiresUserGesture = false
-            settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-            settings.databaseEnabled = true
-            settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-            isFocusable = false
-            isClickable = false
-            CookieManager.getInstance().setAcceptCookie(true)
-            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-            addJavascriptInterface(Ponte(), "PlacardLive")
-            webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, url: String) {
-                    // Não depender disto para extrair (pode nunca disparar
-                    // numa SPA com websocket): as extrações progressivas são
-                    // agendadas em ler(). Aqui só uma leitura extra rápida.
-                    val g = geracao
-                    handler.postDelayed({ if (g == geracao && aLer) extrair(90, false) }, 1500)
-                }
-                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                    ultimoDiag = "a carregar: $url"
-                    mostrarDiag(ultimoDiag)
-                }
-                override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
-                    if (req.isForMainFrame) falhar("Sem ligação ao Placard. A tentar outra vez…")
-                }
-                override fun onReceivedHttpError(view: WebView, req: WebResourceRequest, resp: WebResourceResponse) {
-                    if (req.isForMainFrame && resp.statusCode >= 400)
-                        falhar("O Placard respondeu ${resp.statusCode}. A tentar outra vez…")
-                }
-            }
-        }
-        val moldura = FrameLayout(this)
-        moldura.addView(web, FrameLayout.LayoutParams(-1, -1))
-        moldura.addView(raiz, FrameLayout.LayoutParams(-1, -1))
-        setContentView(moldura)
+        setContentView(raiz)
         desenhar()
         ler()
         handler.post(object : Runnable {
@@ -137,236 +90,94 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        if (::web.isInitialized) web.destroy()
         super.onDestroy()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun hora(): String =
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale("pt", "PT")).format(java.util.Date())
 
-    private fun mostrarDiag(texto: String) {
-        diag.text = texto
-        diag.visibility = if (jogos.isEmpty() && texto.isNotEmpty()) View.VISIBLE else View.GONE
-    }
-
+    // Fonte HTTP direta (sem WebView). O Placard/Playtech não tem API
+    // pública da lista ao vivo: a página é uma SPA com websocket e a
+    // leitura por WebView ficava presa no banner/shell (0 jogos nas
+    // versões 1.0-1.6). Live2Sport publica JSON gratuito sem chave com
+    // jogos de futebol ao vivo, resultado, minuto e quotas 1X2 de
+    // mercado. Não são as quotas do Placard: confirmar sempre lá.
     private fun ler(forcar: Boolean = false) {
         if (aLer && !forcar) return
         aLer = true
         val g = ++geracao
-        estado.text = "A ler os jogos ao vivo do Placard…"
-        // Rota direta da lista ao vivo (antes abria a página inicial e
-        // tentava clicar em "ao vivo", o que falhava). noSW=1 desliga o
-        // service worker do feed Playtech/Mojito, que na WebView pode
-        // bloquear os dados; sem ele a ligação é direta por socket.
-        web.loadUrl("https://www.placard.pt/apostas/inplay?noSW=1")
-        // Extrações progressivas desde o início, SEM esperar pelo
-        // onPageFinished: numa SPA Playtech com websocket esse evento pode
-        // nunca disparar, e era isso que fazia a leitura morrer sempre no
-        // timeout sem uma única extração. A última (55s) conclui com
-        // diagnóstico do que a página devolveu.
-        for (espera in listOf(800L, 1600L, 2500L, 4000L, 6000L)) {
-            handler.postDelayed({ if (g == geracao && aLer) aceitarCookies() }, espera)
-        }
-        for ((tentativa, espera) in listOf(3000L, 7000L, 12000L, 20000L, 32000L, 45000L, 55000L).withIndex()) {
-            handler.postDelayed({ if (g == geracao && aLer) extrair(tentativa, tentativa == 6) }, espera)
-        }
-        handler.postDelayed({
-            if (g == geracao && aLer) falhar("A leitura demorou demasiado. A tentar outra vez… [$ultimoDiag]")
-        }, 65000)
-    }
-
-    private fun agendarProxima(ms: Long) {
-        handler.postDelayed({ if (!aLer) ler() }, ms)
-    }
-
-    private fun concluir(mensagem: String) {
-        aLer = false
-        ultimaLeitura = System.currentTimeMillis()
-        estado.text = mensagem
-        desenhar()
-        agendarProxima(45000)
-    }
-
-    private fun falhar(mensagem: String) {
-        if (!aLer) return
-        aLer = false
-        geracao++
-        falhasSeguidas++
-        estado.text = mensagem
-        desenhar()
-        // Retry automático com espera crescente: 15s, 30s, depois 60s.
-        agendarProxima(when (falhasSeguidas) { 1 -> 15000L; 2 -> 30000L; else -> 60000L })
-    }
-
-    // Aceitar cookies/idade de forma eficaz. O banner do Placard é
-    // Playtech: contentor CookiesRegulationMessage__buttons (hash muda),
-    // 1.º botão = Aceitar, 2.º = essenciais, 3.º = personalizar.
-    // O clique antigo procurava texto em div/span e acertava no contentor,
-    // não no botão — por isso a página ficava presa no banner (1728 car.).
-    private fun aceitarCookies() {
-        val js = """
-        (function(){
-          function visivel(e){ if(!e) return false; var r=e.getBoundingClientRect();
-            return r.width>0 && r.height>0 && getComputedStyle(e).visibility!=='hidden' && getComputedStyle(e).display!=='none'; }
-          function clicarReal(e){ if(!visivel(e)) return false;
-            try{ e.scrollIntoView({block:'center'}); }catch(x){}
-            ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){
-              try{ e.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:window})); }catch(x){} });
-            try{ e.click(); }catch(x){}
-            return true; }
-          var seletores=[
-            '#onetrust-accept-btn-handler','#accept-recommended-btn-handler',
-            '[class*="CookiesRegulationMessage__buttons"] button:first-of-type',
-            '[class*="CookiesRegulationMessage__buttons"] [class*="Button__btn"]:first-of-type',
-            '[class*="cookies_regulation"] button:first-of-type',
-            '[class*="CookiesRegulation"] button:first-of-type',
-            '[id*="cookie" i] button[class*="accept" i]','[class*="cookie" i] button[class*="accept" i]'
-          ];
-          for (var i=0;i<seletores.length;i++){
-            var e=document.querySelector(seletores[i]);
-            if (clicarReal(e)) return 'seletor:'+seletores[i];
-          }
-          var botoes=[].slice.call(document.querySelectorAll('button,a,[role=button],input[type=button],input[type=submit]'));
-          var cand=botoes.filter(function(e){
-            var t=((e.innerText||e.textContent||e.value||'')+'').trim();
-            return visivel(e) && t.length>0 && t.length<50 &&
-              /^(aceitar( todos| tudo)?|concordo|permitir( todos)?|ok|tenho mais de 18.*|mais de 18.*|confirmar( idade)?)$/i.test(t);
-          }).sort(function(a,b){
-            return ((a.innerText||'').trim().length)-((b.innerText||'').trim().length); });
-          if (cand.length && clicarReal(cand[0])) return 'texto:'+((cand[0].innerText||'').trim());
-          return 'sem-botao';
-        })()
-        """.trimIndent()
-        web.evaluateJavascript(js) { r ->
-            val limpo = r?.trim('"') ?: "?"
-            if (limpo != "sem-botao" && limpo != "null") {
-                ultimoDiag = "cookies: $limpo"
-                mostrarDiag(ultimoDiag)
+        estado.text = "A ler jogos ao vivo…"
+        thread {
+            var erro: String? = null
+            var lidos: List<Jogo> = emptyList()
+            var detalhe = ""
+            try {
+                val url = URL("https://live2sport.com/api/v1/matches?sport=soccer&status=live&limit=200")
+                val lig = url.openConnection() as HttpURLConnection
+                lig.connectTimeout = 15000
+                lig.readTimeout = 20000
+                lig.setRequestProperty("Accept", "application/json")
+                lig.setRequestProperty("User-Agent", "PlacardLive/1.7 Android")
+                val codigo = lig.responseCode
+                val corpo = (if (codigo in 200..299) lig.inputStream else lig.errorStream)
+                    ?.bufferedReader(Charsets.UTF_8)?.readText() ?: ""
+                if (codigo !in 200..299) throw Exception("HTTP $codigo")
+                val raizJson = JSONObject(corpo)
+                val arr = raizJson.optJSONArray("matches")
+                val total = arr?.length() ?: 0
+                var semDados = 0
+                val listaLidos = mutableListOf<Jogo>()
+                if (arr != null) for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    if (m.optString("status") != "live") continue
+                    val odds = m.optJSONObject("market_odds")
+                    val score = m.optJSONObject("score")
+                    val live = score?.optString("live")?.takeIf { it.isNotBlank() && it != "null" }
+                    val periodo = score?.optString("live_period")?.takeIf { it.isNotBlank() && it != "null" }
+                    val minuto = periodo?.let { Regex("(\\d{1,3})\\s*'").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+                    val placar = live?.let { Regex("^(\\d+)\\s*[:\\-]\\s*(\\d+)$").find(it.trim()) }
+                    val qc = odds?.optDouble("home", 0.0) ?: 0.0
+                    val qe = odds?.optDouble("draw", 0.0) ?: 0.0
+                    val qf = odds?.optDouble("away", 0.0) ?: 0.0
+                    if (minuto == null || placar == null || qc <= 1.0 || qe <= 1.0 || qf <= 1.0) { semDados++; continue }
+                    val liga = m.optString("league").ifBlank { "Futebol" }
+                    val pais = m.optString("country").replace('-', ' ')
+                    listaLidos.add(Jogo(
+                        if (pais.isBlank()) liga else "$liga · $pais",
+                        m.optString("home_team"), m.optString("away_team"),
+                        minuto, placar.groupValues[1].toInt(), placar.groupValues[2].toInt(),
+                        qc, qe, qf))
+                }
+                lidos = listaLidos.distinctBy { it.casa + "|" + it.fora }
+                    .filter { it.casa.isNotBlank() && it.fora.isNotBlank() && it.minuto in 0..130 }
+                detalhe = "Live2Sport ${hora()} · $total ao vivo na fonte, ${lidos.size} com minuto/resultado/quotas, $semDados sem dados completos. Quotas de mercado, confirmar no Placard."
+            } catch (e: Exception) {
+                erro = e.message ?: e.javaClass.simpleName
             }
-        }
-    }
-
-    private fun extrair(tentativa: Int, ultima: Boolean) {
-        aceitarCookies()
-        val js = """
-        (function(){
-          try {
-            var els=[].slice.call(document.querySelectorAll('a,button,[role=tab],[role=button]'));
-            function clicar(re){var e=els.find(function(x){var t=(x.innerText||x.textContent||'').trim(); return t.length<60 && re.test(t)}); if(e){e.click(); return true;} return false;}
-            if ($tentativa >= 1) { clicar(/^futebol(\s*\(\d+\))?$/i); }
-            window.scrollTo(0, document.body ? document.body.scrollHeight : 0);
-            var t = document.body ? (document.body.innerText || '') : '';
-            if (t.length < 200 && document.body) t = document.body.textContent || t;
-            var banner = /utilizamos cookies|ajuda-nos a melhorar/i.test(t) ? ' | BANNER-COOKIES' : '';
-            var d = document.title + ' | ' + document.readyState + ' | ' + t.length + ' car.' + banner + ' | ' +
-                    t.replace(/\s+/g,' ').slice(0,140);
-            PlacardLive.dados(t, location.href, $ultima, d);
-          } catch(e) { PlacardLive.dados('', location.href, $ultima, 'erro JS: ' + e.message); }
-        })()
-        """.trimIndent()
-        web.evaluateJavascript(js, null)
-    }
-
-    inner class Ponte {
-        @JavascriptInterface
-        fun dados(texto: String, url: String, ultima: Boolean, diagnostico: String) {
-            val lidos = analisar(texto)
             runOnUiThread {
-                ultimoDiag = diagnostico
-                mostrarDiag(diagnostico)
-                if (!aLer) return@runOnUiThread
-                when {
-                    lidos.isNotEmpty() -> {
-                        jogos = lidos
-                        falhasSeguidas = 0
-                        concluir("${lidos.size} jogos ao vivo · leitura das ${hora()}")
-                    }
-                    semJogosAoVivo(texto) -> {
-                        jogos = emptyList()
-                        falhasSeguidas = 0
-                        concluir("Sem jogos de futebol ao vivo agora no Placard · leitura das ${hora()}")
-                    }
-                    ultima -> {
-                        // Última tentativa sem jogos: concluir com o
-                        // diagnóstico completo do que a página devolveu,
-                        // para a próxima iteração ser certeira.
-                        jogos = emptyList()
-                        concluir("Sem jogos lidos às ${hora()}. Diagnóstico abaixo.")
-                    }
-                    else -> estado.text = "A ler os jogos ao vivo do Placard…"
+                if (g != geracao) return@runOnUiThread
+                aLer = false
+                if (erro != null) {
+                    falhasSeguidas++
+                    estado.text = "Sem ligação à fonte de jogos. A tentar outra vez…"
+                    diag.text = "Erro: $erro · ${hora()}"
+                    desenhar()
+                    handler.postDelayed({ if (!aLer) ler() },
+                        when (falhasSeguidas) { 1 -> 15000L; 2 -> 30000L; else -> 60000L })
+                } else {
+                    falhasSeguidas = 0
+                    jogos = lidos
+                    ultimaLeitura = System.currentTimeMillis()
+                    estado.text = if (lidos.isEmpty())
+                        "Sem jogos ao vivo com minuto, resultado e quotas agora · leitura das ${hora()}"
+                    else "${lidos.size} jogos ao vivo · leitura das ${hora()} · confirmar no Placard"
+                    diag.text = detalhe
+                    desenhar()
+                    handler.postDelayed({ if (!aLer) ler() }, 45000)
                 }
             }
         }
-    }
-
-    private fun hora(): String =
-        java.text.SimpleDateFormat("HH:mm", java.util.Locale("pt", "PT")).format(java.util.Date())
-
-    private fun semJogosAoVivo(texto: String): Boolean =
-        Regex("(?i)futebol\\s*\\(0\\)|sem (eventos|jogos)[^\\n]{0,40}(ao vivo|direto)|nenhum evento|não há (eventos|jogos)")
-            .containsMatchIn(texto)
-
-    // Parser honesto e tolerante do texto visível: procura três quotas
-    // decimais seguidas (1 X 2) e, nas linhas anteriores, minuto, resultado
-    // e duas equipas. Só aceita jogos completos; nada é inventado.
-    private fun analisar(texto: String): List<Jogo> {
-        val linhas = texto.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val resultado = mutableListOf<Jogo>()
-        val quota = Regex("^\\d+[.,]\\d{2}$")
-        val minutoRe = Regex("^(\\d{1,3})\\s*(?:['’′]|:\\d{2})$")
-        val parteRe = Regex("(?i)^(1|2)\\.?ª?\\s*parte$")
-        val placarRe = Regex("^(\\d+)\\s*[-–:]\\s*(\\d+)$")
-        val ignorar = Regex("(?i)^(ao vivo|em direto|live|futebol|placard|entrar|registar|regista-te|apostar|apostas|início|menu|pesquisar|todos|hoje|amanhã|1|x|2|1x2|resultado final|mais mercados|ver mais)$")
-        fun equipa(l: String) = l.length in 2..45 && !quota.matches(l) && !minutoRe.matches(l) &&
-            !placarRe.matches(l) && !ignorar.matches(l) && l.any { it.isLetter() } &&
-            !l.contains("€") && !l.contains("·") && !Regex("^\\d").containsMatchIn(l) &&
-            !Regex("(?i)cookies|apostas desportivas|utilizamos").containsMatchIn(l)
-        var grupo = "Futebol ao vivo"
-        var i = 0
-        while (i < linhas.size) {
-            val l = linhas[i]
-            if (l.length in 4..60 && !quota.matches(l) && l.contains("·")) grupo = l
-            if (i + 2 < linhas.size && quota.matches(linhas[i]) && quota.matches(linhas[i + 1]) && quota.matches(linhas[i + 2])) {
-                // Janela anterior às quotas: minuto, placar e equipas.
-                val janela = linhas.subList(max(0, i - 8), i)
-                var minuto: Int? = null; var gc: Int? = null; var gf: Int? = null
-                val equipas = mutableListOf<String>()
-                for (w in janela) {
-                    val m = minutoRe.find(w); val pl = placarRe.find(w); val pa = parteRe.find(w)
-                    // "Casa - Fora" numa só linha, formato habitual do Placard.
-                    val dupla = Regex("^(.{2,40}?)\\s+[-–]\\s+(.{2,40})$").find(w)
-                    when {
-                        m != null -> minuto = m.groupValues[1].toIntOrNull()
-                        pa != null && minuto == null -> minuto = if (pa.groupValues[1] == "1") 30 else 70
-                        pl != null -> { gc = pl.groupValues[1].toInt(); gf = pl.groupValues[2].toInt() }
-                        dupla != null && equipa(dupla.groupValues[1]) && equipa(dupla.groupValues[2]) -> {
-                            equipas.add(dupla.groupValues[1].trim()); equipas.add(dupla.groupValues[2].trim())
-                        }
-                        equipa(w) -> equipas.add(w)
-                    }
-                }
-                if (minuto != null && gc != null && gf != null && equipas.size >= 2) {
-                    val casa = equipas[equipas.size - 2]; val fora = equipas[equipas.size - 1]
-                    resultado.add(Jogo(grupo, casa, fora, minuto, gc, gf,
-                        linhas[i].replace(',', '.').toDouble(),
-                        linhas[i + 1].replace(',', '.').toDouble(),
-                        linhas[i + 2].replace(',', '.').toDouble()))
-                    i += 3; continue
-                }
-            }
-            i++
-        }
-        // Formato numa linha: "Casa 1 - 0 Fora 67' 1.85 3.40 4.20"
-        val inline = Regex("^(.{2,40}?)\\s+(\\d+)\\s*[-–]\\s*(\\d+)\\s+(.{2,40}?)\\s+(\\d{1,3})['’]\\s+(\\d+[.,]\\d{2})\\s+(\\d+[.,]\\d{2})\\s+(\\d+[.,]\\d{2})$")
-        for (l in linhas) {
-            val m = inline.find(l) ?: continue
-            resultado.add(Jogo(grupo, m.groupValues[1].trim(), m.groupValues[4].trim(),
-                m.groupValues[5].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt(),
-                m.groupValues[6].replace(',', '.').toDouble(),
-                m.groupValues[7].replace(',', '.').toDouble(),
-                m.groupValues[8].replace(',', '.').toDouble()))
-        }
-        return resultado.distinctBy { it.casa + "|" + it.fora }
-            .filter { it.quotaCasa > 1.0 && it.quotaEmpate > 1.0 && it.quotaFora > 1.0 && it.minuto in 0..130 }
     }
 
     private fun lambdas(j: Jogo): Pair<Double, Double> {
@@ -415,7 +226,7 @@ class MainActivity : Activity() {
         // Ecrã principal limpo: com jogos, só número, relógio, Atualizar e
         // lista. Estado/diagnóstico só aparecem sem jogos, pequenos.
         estado.visibility = if (jogos.isEmpty()) View.VISIBLE else View.GONE
-        diag.visibility = if (jogos.isEmpty() && diag.text.isNotEmpty()) View.VISIBLE else View.GONE
+        diag.visibility = if (diag.text.isNotEmpty()) View.VISIBLE else View.GONE
         lista.removeAllViews(); luzes.clear()
         if (jogos.isEmpty()) return
         var grupoAtual = ""
