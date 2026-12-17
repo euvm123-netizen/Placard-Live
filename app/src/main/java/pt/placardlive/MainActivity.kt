@@ -10,7 +10,12 @@ import android.view.Gravity
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import android.webkit.CookieManager
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -31,10 +36,14 @@ class MainActivity : Activity() {
     private lateinit var titulo: TextView
     private lateinit var relogio: TextView
     private lateinit var lista: LinearLayout
+    private lateinit var estado: TextView
     private lateinit var web: WebView
     private var ultimaLeitura = 0L
     private var jogos: List<Jogo> = emptyList()
     private var piscar = true
+    private var aLer = false
+    private var geracao = 0
+    private var falhasSeguidas = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,26 +63,51 @@ class MainActivity : Activity() {
         topo.addView(relogio)
         topo.addView(atualizar)
         raiz.addView(topo)
+        estado = TextView(this).apply {
+            text = "A ler os jogos ao vivo do Placard…"; textSize = 11f
+            setTextColor(Color.rgb(90, 110, 95)); setPadding(0, dp(2), 0, dp(2))
+        }
+        raiz.addView(estado)
         val scroll = ScrollView(this)
         lista = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(lista)
         raiz.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        // WebView invisível: lê a página pública do Placard como um navegador.
-        // O Placard não tem API pública; se a leitura falhar, a lista fica vazia
-        // e o relógio mostra a idade verdadeira dos dados. Nada é inventado.
+        // WebView em tamanho real ATRÁS do conteúdo opaco. Antes era GONE 1x1:
+        // sem layout, document.body.innerText vem vazio e a app ficava em
+        // "0 jogos / a ler" para sempre. Agora renderiza como um navegador.
         web = WebView(this).apply {
-            visibility = View.GONE
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.loadWithOverviewMode = true
+            settings.useWideViewPort = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            isFocusable = false
+            isClickable = false
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             addJavascriptInterface(Ponte(), "PlacardLive")
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
-                    handler.postDelayed({ extrair() }, 6000)
+                    val g = geracao
+                    // Várias tentativas: a página é uma SPA e os jogos podem
+                    // demorar a aparecer depois do onPageFinished.
+                    for ((tentativa, espera) in listOf(2500L, 6000L, 11000L, 17000L).withIndex()) {
+                        handler.postDelayed({ if (g == geracao && aLer) extrair(tentativa, tentativa == 3) }, espera)
+                    }
+                }
+                override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
+                    if (req.isForMainFrame) falhar("Sem ligação ao Placard. A tentar outra vez…")
+                }
+                override fun onReceivedHttpError(view: WebView, req: WebResourceRequest, resp: WebResourceResponse) {
+                    if (req.isForMainFrame && resp.statusCode >= 400)
+                        falhar("O Placard respondeu ${resp.statusCode}. A tentar outra vez…")
                 }
             }
         }
-        raiz.addView(web, LinearLayout.LayoutParams(1, 1))
-        setContentView(raiz)
+        val moldura = FrameLayout(this)
+        moldura.addView(web, FrameLayout.LayoutParams(-1, -1))
+        moldura.addView(raiz, FrameLayout.LayoutParams(-1, -1))
+        setContentView(moldura)
         desenhar()
         ler()
         handler.post(object : Runnable {
@@ -85,66 +119,156 @@ class MainActivity : Activity() {
                 handler.postDelayed(this, 1000)
             }
         })
-        handler.postDelayed(object : Runnable {
-            override fun run() { ler(); handler.postDelayed(this, 45000) }
-        }, 45000)
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun ler() { web.loadUrl("https://www.placard.pt/") }
+    private fun ler() {
+        if (aLer) return
+        aLer = true
+        val g = ++geracao
+        estado.text = "A ler os jogos ao vivo do Placard…"
+        web.loadUrl("https://www.placard.pt/")
+        // Timeout: nunca ficar a "ler" para sempre.
+        handler.postDelayed({
+            if (g == geracao && aLer) falhar("A leitura demorou demasiado. A tentar outra vez…")
+        }, 30000)
+    }
 
-    private fun extrair() {
-        web.evaluateJavascript(
-            "(function(){try{var els=[].slice.call(document.querySelectorAll('a,button'));var alvo=els.find(function(e){return /ao vivo|live/i.test(e.innerText||'')});if(alvo&&!/live|vivo/i.test(location.href)){alvo.click();return 'clicou';}return 'ok';}catch(e){return 'erro';}})()"
-        ) { handler.postDelayed({
-            web.evaluateJavascript("PlacardLive.dados(document.body ? document.body.innerText : '')", null)
-        }, 6000) }
+    private fun agendarProxima(ms: Long) {
+        handler.postDelayed({ if (!aLer) ler() }, ms)
+    }
+
+    private fun concluir(mensagem: String) {
+        aLer = false
+        ultimaLeitura = System.currentTimeMillis()
+        estado.text = mensagem
+        desenhar()
+        agendarProxima(45000)
+    }
+
+    private fun falhar(mensagem: String) {
+        if (!aLer) return
+        aLer = false
+        geracao++
+        falhasSeguidas++
+        estado.text = mensagem
+        desenhar()
+        // Retry automático com espera crescente: 15s, 30s, depois 60s.
+        agendarProxima(when (falhasSeguidas) { 1 -> 15000L; 2 -> 30000L; else -> 60000L })
+    }
+
+    private fun extrair(tentativa: Int, ultima: Boolean) {
+        // Aceita cookies, abre "Ao Vivo/Em direto" e depois "Futebol" se
+        // existirem, e devolve o texto visível + textContent (reserva).
+        val js = """
+        (function(){
+          try {
+            var els=[].slice.call(document.querySelectorAll('a,button,[role=tab],[role=button]'));
+            function clicar(re){var e=els.find(function(x){return re.test((x.innerText||x.textContent||'').trim())}); if(e){e.click(); return true;} return false;}
+            clicar(/^(aceitar( todos)?|concordo|permitir( todos)?|ok)$/i);
+            if ($tentativa == 0) { clicar(/ao vivo|em direto|live/i); }
+            if ($tentativa == 1) { clicar(/^futebol/i); }
+            var t = document.body ? (document.body.innerText || '') : '';
+            if (t.length < 200 && document.body) t = document.body.textContent || t;
+            PlacardLive.dados(t, location.href, $ultima);
+          } catch(e) { PlacardLive.dados('', location.href, $ultima); }
+        })()
+        """.trimIndent()
+        web.evaluateJavascript(js, null)
     }
 
     inner class Ponte {
         @JavascriptInterface
-        fun dados(texto: String) {
+        fun dados(texto: String, url: String, ultima: Boolean) {
             val lidos = analisar(texto)
             runOnUiThread {
-                if (lidos.isNotEmpty()) {
-                    jogos = lidos
-                    ultimaLeitura = System.currentTimeMillis()
+                if (!aLer) return@runOnUiThread
+                when {
+                    lidos.isNotEmpty() -> {
+                        jogos = lidos
+                        falhasSeguidas = 0
+                        concluir("${lidos.size} jogos ao vivo · leitura das ${hora()}")
+                    }
+                    semJogosAoVivo(texto) -> {
+                        jogos = emptyList()
+                        falhasSeguidas = 0
+                        concluir("Sem jogos de futebol ao vivo agora no Placard · leitura das ${hora()}")
+                    }
+                    ultima && texto.length > 300 -> {
+                        // Página carregou mas não encontrámos jogos: dizer a
+                        // verdade em vez de "a ler" para sempre.
+                        jogos = emptyList()
+                        concluir("Não encontrei jogos ao vivo nesta leitura (${hora()}). A tentar outra vez…")
+                    }
+                    ultima -> falhar("Não consegui ler o Placard. A tentar outra vez…")
+                    else -> estado.text = "A ler os jogos ao vivo do Placard…"
                 }
-                desenhar()
             }
         }
     }
 
-    // Parser honesto do texto visível da página: só aceita jogos com duas
-    // equipas, minuto, resultado e três quotas decimais seguidas (1 X 2).
+    private fun hora(): String =
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale("pt", "PT")).format(java.util.Date())
+
+    private fun semJogosAoVivo(texto: String): Boolean =
+        Regex("(?i)futebol\\s*\\(0\\)|sem (eventos|jogos)[^\\n]{0,40}(ao vivo|direto)|nenhum evento|não há (eventos|jogos)")
+            .containsMatchIn(texto)
+
+    // Parser honesto e tolerante do texto visível: procura três quotas
+    // decimais seguidas (1 X 2) e, nas linhas anteriores, minuto, resultado
+    // e duas equipas. Só aceita jogos completos; nada é inventado.
     private fun analisar(texto: String): List<Jogo> {
         val linhas = texto.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val resultado = mutableListOf<Jogo>()
         val quota = Regex("^\\d+[.,]\\d{2}$")
-        val minutoRe = Regex("^(\\d{1,3})['’]$")
-        val placarRe = Regex("^(\\d+)\\s*[-–]\\s*(\\d+)$")
+        val minutoRe = Regex("^(\\d{1,3})\\s*['’′]$")
+        val placarRe = Regex("^(\\d+)\\s*[-–:]\\s*(\\d+)$")
+        val ignorar = Regex("(?i)^(ao vivo|em direto|live|futebol|placard|entrar|registar|regista-te|apostar|apostas|início|menu|pesquisar|todos|hoje|amanhã|1|x|2|1x2|resultado final|mais mercados|ver mais)$")
+        fun equipa(l: String) = l.length in 2..45 && !quota.matches(l) && !minutoRe.matches(l) &&
+            !placarRe.matches(l) && !ignorar.matches(l) && l.any { it.isLetter() } &&
+            !l.contains("€") && !Regex("^\\d").containsMatchIn(l)
         var grupo = "Futebol ao vivo"
         var i = 0
         while (i < linhas.size) {
             val l = linhas[i]
             if (l.length in 4..60 && !quota.matches(l) && l.contains("·")) grupo = l
-            // padrão: Casa / Fora / minuto / placar / q1 / qX / q2 (ordem pode variar)
-            if (i + 6 < linhas.size && quota.matches(linhas[i + 4]) && quota.matches(linhas[i + 5]) && quota.matches(linhas[i + 6])) {
-                val min = minutoRe.find(linhas[i + 2])?.groupValues?.get(1)?.toIntOrNull()
-                val pl = placarRe.find(linhas[i + 3])
-                if (min != null && pl != null && linhas[i].length > 1 && linhas[i + 1].length > 1) {
-                    resultado.add(Jogo(grupo, linhas[i], linhas[i + 1], min,
-                        pl.groupValues[1].toInt(), pl.groupValues[2].toInt(),
-                        linhas[i + 4].replace(',', '.').toDouble(),
-                        linhas[i + 5].replace(',', '.').toDouble(),
-                        linhas[i + 6].replace(',', '.').toDouble()))
-                    i += 7; continue
+            if (i + 2 < linhas.size && quota.matches(linhas[i]) && quota.matches(linhas[i + 1]) && quota.matches(linhas[i + 2])) {
+                // Janela anterior às quotas: minuto, placar e equipas.
+                val janela = linhas.subList(max(0, i - 8), i)
+                var minuto: Int? = null; var gc: Int? = null; var gf: Int? = null
+                val equipas = mutableListOf<String>()
+                for (w in janela) {
+                    val m = minutoRe.find(w); val pl = placarRe.find(w)
+                    when {
+                        m != null -> minuto = m.groupValues[1].toIntOrNull()
+                        pl != null -> { gc = pl.groupValues[1].toInt(); gf = pl.groupValues[2].toInt() }
+                        equipa(w) -> equipas.add(w)
+                    }
+                }
+                if (minuto != null && gc != null && gf != null && equipas.size >= 2) {
+                    val casa = equipas[equipas.size - 2]; val fora = equipas[equipas.size - 1]
+                    resultado.add(Jogo(grupo, casa, fora, minuto, gc, gf,
+                        linhas[i].replace(',', '.').toDouble(),
+                        linhas[i + 1].replace(',', '.').toDouble(),
+                        linhas[i + 2].replace(',', '.').toDouble()))
+                    i += 3; continue
                 }
             }
             i++
         }
-        return resultado.distinctBy { it.casa + it.fora }
+        // Formato numa linha: "Casa 1 - 0 Fora 67' 1.85 3.40 4.20"
+        val inline = Regex("^(.{2,40}?)\\s+(\\d+)\\s*[-–]\\s*(\\d+)\\s+(.{2,40}?)\\s+(\\d{1,3})['’]\\s+(\\d+[.,]\\d{2})\\s+(\\d+[.,]\\d{2})\\s+(\\d+[.,]\\d{2})$")
+        for (l in linhas) {
+            val m = inline.find(l) ?: continue
+            resultado.add(Jogo(grupo, m.groupValues[1].trim(), m.groupValues[4].trim(),
+                m.groupValues[5].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt(),
+                m.groupValues[6].replace(',', '.').toDouble(),
+                m.groupValues[7].replace(',', '.').toDouble(),
+                m.groupValues[8].replace(',', '.').toDouble()))
+        }
+        return resultado.distinctBy { it.casa + "|" + it.fora }
+            .filter { it.quotaCasa > 1.0 && it.quotaEmpate > 1.0 && it.quotaFora > 1.0 && it.minuto in 0..130 }
     }
 
     private fun lambdas(j: Jogo): Pair<Double, Double> {
@@ -193,7 +317,7 @@ class MainActivity : Activity() {
         lista.removeAllViews(); luzes.clear()
         if (jogos.isEmpty()) {
             lista.addView(TextView(this).apply {
-                text = "A ler os jogos ao vivo do Placard…"
+                text = estado.text
                 textSize = 13f; setTextColor(Color.rgb(90, 110, 95)); setPadding(0, dp(16), 0, 0)
             })
             return
