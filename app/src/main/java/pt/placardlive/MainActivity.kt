@@ -59,7 +59,7 @@ class MainActivity : Activity() {
         relogio = TextView(this).apply { text = "0:00"; textSize = 12f; setTextColor(Color.rgb(107, 114, 128)); gravity = Gravity.END }
         val atualizar = Button(this).apply {
             text = "Atualizar"; textSize = 12f; setPadding(dp(10), 0, dp(10), 0)
-            setOnClickListener { ler() }
+            setOnClickListener { ler(forcar = true) }
         }
         topo.addView(titulo, LinearLayout.LayoutParams(0, -2, 1f))
         topo.addView(relogio)
@@ -71,7 +71,8 @@ class MainActivity : Activity() {
         }
         raiz.addView(estado)
         diag = TextView(this).apply {
-            text = ""; textSize = 10f
+            text = ""; textSize = 10f; maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(Color.rgb(156, 163, 175)); setPadding(0, dp(1), 0, dp(2))
         }
         raiz.addView(diag)
@@ -106,7 +107,7 @@ class MainActivity : Activity() {
                 }
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     ultimoDiag = "a carregar: $url"
-                    diag.text = ultimoDiag
+                    mostrarDiag(ultimoDiag)
                 }
                 override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
                     if (req.isForMainFrame) falhar("Sem ligação ao Placard. A tentar outra vez…")
@@ -134,10 +135,21 @@ class MainActivity : Activity() {
         })
     }
 
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        if (::web.isInitialized) web.destroy()
+        super.onDestroy()
+    }
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun ler() {
-        if (aLer) return
+    private fun mostrarDiag(texto: String) {
+        diag.text = texto
+        diag.visibility = if (jogos.isEmpty() && texto.isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun ler(forcar: Boolean = false) {
+        if (aLer && !forcar) return
         aLer = true
         val g = ++geracao
         estado.text = "A ler os jogos ao vivo do Placard…"
@@ -228,7 +240,7 @@ class MainActivity : Activity() {
             val limpo = r?.trim('"') ?: "?"
             if (limpo != "sem-botao" && limpo != "null") {
                 ultimoDiag = "cookies: $limpo"
-                diag.text = ultimoDiag
+                mostrarDiag(ultimoDiag)
             }
         }
     }
@@ -260,7 +272,7 @@ class MainActivity : Activity() {
             val lidos = analisar(texto)
             runOnUiThread {
                 ultimoDiag = diagnostico
-                diag.text = diagnostico
+                mostrarDiag(diagnostico)
                 if (!aLer) return@runOnUiThread
                 when {
                     lidos.isNotEmpty() -> {
@@ -306,7 +318,8 @@ class MainActivity : Activity() {
         val ignorar = Regex("(?i)^(ao vivo|em direto|live|futebol|placard|entrar|registar|regista-te|apostar|apostas|início|menu|pesquisar|todos|hoje|amanhã|1|x|2|1x2|resultado final|mais mercados|ver mais)$")
         fun equipa(l: String) = l.length in 2..45 && !quota.matches(l) && !minutoRe.matches(l) &&
             !placarRe.matches(l) && !ignorar.matches(l) && l.any { it.isLetter() } &&
-            !l.contains("€") && !Regex("^\\d").containsMatchIn(l)
+            !l.contains("€") && !l.contains("·") && !Regex("^\\d").containsMatchIn(l) &&
+            !Regex("(?i)cookies|apostas desportivas|utilizamos").containsMatchIn(l)
         var grupo = "Futebol ao vivo"
         var i = 0
         while (i < linhas.size) {
@@ -398,15 +411,13 @@ class MainActivity : Activity() {
     private fun desenharLuzes() { luzes.forEach { it.alpha = if (piscar) 1f else 0.15f } }
 
     private fun desenhar() {
-        titulo.text = "● ${jogos.size} jogos"
+        titulo.text = if (jogos.size == 1) "● 1 jogo" else "● ${jogos.size} jogos"
+        // Ecrã principal limpo: com jogos, só número, relógio, Atualizar e
+        // lista. Estado/diagnóstico só aparecem sem jogos, pequenos.
+        estado.visibility = if (jogos.isEmpty()) View.VISIBLE else View.GONE
+        diag.visibility = if (jogos.isEmpty() && diag.text.isNotEmpty()) View.VISIBLE else View.GONE
         lista.removeAllViews(); luzes.clear()
-        if (jogos.isEmpty()) {
-            lista.addView(TextView(this).apply {
-                text = estado.text
-                textSize = 13f; setTextColor(Color.rgb(107, 114, 128)); setPadding(0, dp(16), 0, 0)
-            })
-            return
-        }
+        if (jogos.isEmpty()) return
         var grupoAtual = ""
         for (j in jogos) {
             if (j.grupo != grupoAtual) {
@@ -427,7 +438,8 @@ class MainActivity : Activity() {
                 text = "${j.minuto}'\n${j.golosCasa}–${j.golosFora}"; textSize = 11f
                 setTextColor(Color.rgb(107, 114, 128)); gravity = Gravity.CENTER
             }, LinearLayout.LayoutParams(dp(36), -2))
-            linha.addView(botaoEquipa(j.casa, pc, pc >= pf), LinearLayout.LayoutParams(0, dp(36), 1f))
+            linha.addView(botaoEquipa(j.casa, pc, pc >= pf),
+                LinearLayout.LayoutParams(0, dp(36), 1f).apply { rightMargin = dp(3) })
             linha.addView(botaoEquipa(j.fora, pf, pf > pc), LinearLayout.LayoutParams(0, dp(36), 1f))
             caixa.addView(linha)
             caixa.addView(TextView(this).apply {
