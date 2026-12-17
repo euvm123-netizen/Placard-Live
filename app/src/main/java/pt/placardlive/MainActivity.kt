@@ -51,12 +51,12 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         val raiz = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(238, 243, 236))
+            setBackgroundColor(Color.WHITE)
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         val topo = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        titulo = TextView(this).apply { text = "● 0 jogos"; textSize = 17f; setTypeface(typeface, Typeface.BOLD); setTextColor(Color.rgb(18, 40, 28)) }
-        relogio = TextView(this).apply { text = "0:00"; textSize = 12f; setTextColor(Color.rgb(90, 110, 95)); gravity = Gravity.END }
+        titulo = TextView(this).apply { text = "● 0 jogos"; textSize = 17f; setTypeface(typeface, Typeface.BOLD); setTextColor(Color.rgb(17, 24, 39)) }
+        relogio = TextView(this).apply { text = "0:00"; textSize = 12f; setTextColor(Color.rgb(107, 114, 128)); gravity = Gravity.END }
         val atualizar = Button(this).apply {
             text = "Atualizar"; textSize = 12f; setPadding(dp(10), 0, dp(10), 0)
             setOnClickListener { ler() }
@@ -67,12 +67,12 @@ class MainActivity : Activity() {
         raiz.addView(topo)
         estado = TextView(this).apply {
             text = "A ler os jogos ao vivo do Placard…"; textSize = 11f
-            setTextColor(Color.rgb(90, 110, 95)); setPadding(0, dp(2), 0, dp(2))
+            setTextColor(Color.rgb(107, 114, 128)); setPadding(0, dp(2), 0, dp(2))
         }
         raiz.addView(estado)
         diag = TextView(this).apply {
             text = ""; textSize = 10f
-            setTextColor(Color.rgb(130, 145, 135)); setPadding(0, dp(1), 0, dp(2))
+            setTextColor(Color.rgb(156, 163, 175)); setPadding(0, dp(1), 0, dp(2))
         }
         raiz.addView(diag)
         val scroll = ScrollView(this)
@@ -151,6 +151,9 @@ class MainActivity : Activity() {
         // nunca disparar, e era isso que fazia a leitura morrer sempre no
         // timeout sem uma única extração. A última (55s) conclui com
         // diagnóstico do que a página devolveu.
+        for (espera in listOf(800L, 1600L, 2500L, 4000L, 6000L)) {
+            handler.postDelayed({ if (g == geracao && aLer) aceitarCookies() }, espera)
+        }
         for ((tentativa, espera) in listOf(3000L, 7000L, 12000L, 20000L, 32000L, 45000L, 55000L).withIndex()) {
             handler.postDelayed({ if (g == geracao && aLer) extrair(tentativa, tentativa == 6) }, espera)
         }
@@ -182,18 +185,67 @@ class MainActivity : Activity() {
         agendarProxima(when (falhasSeguidas) { 1 -> 15000L; 2 -> 30000L; else -> 60000L })
     }
 
+    // Aceitar cookies/idade de forma eficaz. O banner do Placard é
+    // Playtech: contentor CookiesRegulationMessage__buttons (hash muda),
+    // 1.º botão = Aceitar, 2.º = essenciais, 3.º = personalizar.
+    // O clique antigo procurava texto em div/span e acertava no contentor,
+    // não no botão — por isso a página ficava presa no banner (1728 car.).
+    private fun aceitarCookies() {
+        val js = """
+        (function(){
+          function visivel(e){ if(!e) return false; var r=e.getBoundingClientRect();
+            return r.width>0 && r.height>0 && getComputedStyle(e).visibility!=='hidden' && getComputedStyle(e).display!=='none'; }
+          function clicarReal(e){ if(!visivel(e)) return false;
+            try{ e.scrollIntoView({block:'center'}); }catch(x){}
+            ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){
+              try{ e.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:window})); }catch(x){} });
+            try{ e.click(); }catch(x){}
+            return true; }
+          var seletores=[
+            '#onetrust-accept-btn-handler','#accept-recommended-btn-handler',
+            '[class*="CookiesRegulationMessage__buttons"] button:first-of-type',
+            '[class*="CookiesRegulationMessage__buttons"] [class*="Button__btn"]:first-of-type',
+            '[class*="cookies_regulation"] button:first-of-type',
+            '[class*="CookiesRegulation"] button:first-of-type',
+            '[id*="cookie" i] button[class*="accept" i]','[class*="cookie" i] button[class*="accept" i]'
+          ];
+          for (var i=0;i<seletores.length;i++){
+            var e=document.querySelector(seletores[i]);
+            if (clicarReal(e)) return 'seletor:'+seletores[i];
+          }
+          var botoes=[].slice.call(document.querySelectorAll('button,a,[role=button],input[type=button],input[type=submit]'));
+          var cand=botoes.filter(function(e){
+            var t=((e.innerText||e.textContent||e.value||'')+'').trim();
+            return visivel(e) && t.length>0 && t.length<50 &&
+              /^(aceitar( todos| tudo)?|concordo|permitir( todos)?|ok|tenho mais de 18.*|mais de 18.*|confirmar( idade)?)$/i.test(t);
+          }).sort(function(a,b){
+            return ((a.innerText||'').trim().length)-((b.innerText||'').trim().length); });
+          if (cand.length && clicarReal(cand[0])) return 'texto:'+((cand[0].innerText||'').trim());
+          return 'sem-botao';
+        })()
+        """.trimIndent()
+        web.evaluateJavascript(js) { r ->
+            val limpo = r?.trim('"') ?: "?"
+            if (limpo != "sem-botao" && limpo != "null") {
+                ultimoDiag = "cookies: $limpo"
+                diag.text = ultimoDiag
+            }
+        }
+    }
+
     private fun extrair(tentativa: Int, ultima: Boolean) {
+        aceitarCookies()
         val js = """
         (function(){
           try {
-            var els=[].slice.call(document.querySelectorAll('a,button,[role=tab],[role=button],div,span'));
+            var els=[].slice.call(document.querySelectorAll('a,button,[role=tab],[role=button]'));
             function clicar(re){var e=els.find(function(x){var t=(x.innerText||x.textContent||'').trim(); return t.length<60 && re.test(t)}); if(e){e.click(); return true;} return false;}
-            clicar(/aceitar|concordo|permitir|tenho mais de 18|mais de 18|confirmar idade/i);
             if ($tentativa >= 1) { clicar(/^futebol(\s*\(\d+\))?$/i); }
             window.scrollTo(0, document.body ? document.body.scrollHeight : 0);
             var t = document.body ? (document.body.innerText || '') : '';
             if (t.length < 200 && document.body) t = document.body.textContent || t;
-            var d = document.title + ' | ' + document.readyState + ' | ' + t.length + ' car. | ' +
+            var banner = /utilizamos cookies|ajuda-nos a melhorar/i.test(t) ? ' | BANNER-COOKIES' : '';
+            var d = document.title + ' | ' + document.readyState + ' | ' + t.length + ' car.' + banner + ' | ' +
                     t.replace(/\s+/g,' ').slice(0,140);
             PlacardLive.dados(t, location.href, $ultima, d);
           } catch(e) { PlacardLive.dados('', location.href, $ultima, 'erro JS: ' + e.message); }
@@ -351,7 +403,7 @@ class MainActivity : Activity() {
         if (jogos.isEmpty()) {
             lista.addView(TextView(this).apply {
                 text = estado.text
-                textSize = 13f; setTextColor(Color.rgb(90, 110, 95)); setPadding(0, dp(16), 0, 0)
+                textSize = 13f; setTextColor(Color.rgb(107, 114, 128)); setPadding(0, dp(16), 0, 0)
             })
             return
         }
@@ -361,26 +413,26 @@ class MainActivity : Activity() {
                 grupoAtual = j.grupo
                 lista.addView(TextView(this).apply {
                     text = grupoAtual; textSize = 11f; setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(Color.rgb(70, 95, 80)); setPadding(0, dp(8), 0, dp(2))
+                    setTextColor(Color.rgb(75, 85, 99)); setPadding(0, dp(8), 0, dp(2))
                 })
             }
             val (lc, lf) = lambdas(j)
             val pc = probGolo20(lc, j.minuto); val pf = probGolo20(lf, j.minuto)
             val caixa = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundColor(Color.WHITE); setPadding(dp(6), dp(4), dp(6), dp(4))
+                setBackgroundColor(Color.rgb(249, 250, 251)); setPadding(dp(6), dp(4), dp(6), dp(4))
             }
             val linha = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             linha.addView(TextView(this).apply {
                 text = "${j.minuto}'\n${j.golosCasa}–${j.golosFora}"; textSize = 11f
-                setTextColor(Color.rgb(90, 110, 95)); gravity = Gravity.CENTER
+                setTextColor(Color.rgb(107, 114, 128)); gravity = Gravity.CENTER
             }, LinearLayout.LayoutParams(dp(36), -2))
             linha.addView(botaoEquipa(j.casa, pc, pc >= pf), LinearLayout.LayoutParams(0, dp(36), 1f))
             linha.addView(botaoEquipa(j.fora, pf, pf > pc), LinearLayout.LayoutParams(0, dp(36), 1f))
             caixa.addView(linha)
             caixa.addView(TextView(this).apply {
                 text = previsaoParte(j); textSize = 11f
-                setTextColor(Color.rgb(70, 95, 80)); setPadding(dp(42), dp(2), 0, 0)
+                setTextColor(Color.rgb(75, 85, 99)); setPadding(dp(42), dp(2), 0, 0)
             })
             val envolucro = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(2), 0, dp(2)) }
             envolucro.addView(caixa)
