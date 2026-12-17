@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PlacardLive" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#EEF3EC</item>
+        <item name="android:statusBarColor">#EEF3EC</item>
+        <item name="android:navigationBarColor">#EEF3EC</item>
+    </style>
+</resources>
