@@ -44,6 +44,8 @@ class MainActivity : Activity() {
     private var aLer = false
     private var geracao = 0
     private var falhasSeguidas = 0
+    private var ultimoDiag = "sem diagnóstico ainda"
+    private lateinit var diag: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,6 +70,11 @@ class MainActivity : Activity() {
             setTextColor(Color.rgb(90, 110, 95)); setPadding(0, dp(2), 0, dp(2))
         }
         raiz.addView(estado)
+        diag = TextView(this).apply {
+            text = ""; textSize = 10f
+            setTextColor(Color.rgb(130, 145, 135)); setPadding(0, dp(1), 0, dp(2))
+        }
+        raiz.addView(diag)
         val scroll = ScrollView(this)
         lista = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(lista)
@@ -81,6 +88,9 @@ class MainActivity : Activity() {
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
             settings.mediaPlaybackRequiresUserGesture = false
+            settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            settings.databaseEnabled = true
+            settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
             isFocusable = false
             isClickable = false
             CookieManager.getInstance().setAcceptCookie(true)
@@ -88,12 +98,15 @@ class MainActivity : Activity() {
             addJavascriptInterface(Ponte(), "PlacardLive")
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
+                    // Não depender disto para extrair (pode nunca disparar
+                    // numa SPA com websocket): as extrações progressivas são
+                    // agendadas em ler(). Aqui só uma leitura extra rápida.
                     val g = geracao
-                    // Várias tentativas: a página é uma SPA e os jogos podem
-                    // demorar a aparecer depois do onPageFinished.
-                    for ((tentativa, espera) in listOf(2500L, 6000L, 11000L, 17000L).withIndex()) {
-                        handler.postDelayed({ if (g == geracao && aLer) extrair(tentativa, tentativa == 3) }, espera)
-                    }
+                    handler.postDelayed({ if (g == geracao && aLer) extrair(90, false) }, 1500)
+                }
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    ultimoDiag = "a carregar: $url"
+                    diag.text = ultimoDiag
                 }
                 override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
                     if (req.isForMainFrame) falhar("Sem ligação ao Placard. A tentar outra vez…")
@@ -133,10 +146,17 @@ class MainActivity : Activity() {
         // service worker do feed Playtech/Mojito, que na WebView pode
         // bloquear os dados; sem ele a ligação é direta por socket.
         web.loadUrl("https://www.placard.pt/apostas/inplay?noSW=1")
-        // Timeout: nunca ficar a "ler" para sempre.
+        // Extrações progressivas desde o início, SEM esperar pelo
+        // onPageFinished: numa SPA Playtech com websocket esse evento pode
+        // nunca disparar, e era isso que fazia a leitura morrer sempre no
+        // timeout sem uma única extração. A última (55s) conclui com
+        // diagnóstico do que a página devolveu.
+        for ((tentativa, espera) in listOf(3000L, 7000L, 12000L, 20000L, 32000L, 45000L, 55000L).withIndex()) {
+            handler.postDelayed({ if (g == geracao && aLer) extrair(tentativa, tentativa == 6) }, espera)
+        }
         handler.postDelayed({
-            if (g == geracao && aLer) falhar("A leitura demorou demasiado. A tentar outra vez…")
-        }, 30000)
+            if (g == geracao && aLer) falhar("A leitura demorou demasiado. A tentar outra vez… [$ultimoDiag]")
+        }, 65000)
     }
 
     private fun agendarProxima(ms: Long) {
@@ -163,20 +183,20 @@ class MainActivity : Activity() {
     }
 
     private fun extrair(tentativa: Int, ultima: Boolean) {
-        // Aceita cookies, abre "Ao Vivo/Em direto" e depois "Futebol" se
-        // existirem, e devolve o texto visível + textContent (reserva).
         val js = """
         (function(){
           try {
-            var els=[].slice.call(document.querySelectorAll('a,button,[role=tab],[role=button]'));
-            function clicar(re){var e=els.find(function(x){return re.test((x.innerText||x.textContent||'').trim())}); if(e){e.click(); return true;} return false;}
-            clicar(/^(aceitar( todos)?|concordo|permitir( todos)?|ok|sim,? tenho mais de 18|tenho mais de 18|confirmar)$/i);
-            if ($tentativa == 1) { clicar(/^futebol(\s*\(\d+\))?$/i); }
+            var els=[].slice.call(document.querySelectorAll('a,button,[role=tab],[role=button],div,span'));
+            function clicar(re){var e=els.find(function(x){var t=(x.innerText||x.textContent||'').trim(); return t.length<60 && re.test(t)}); if(e){e.click(); return true;} return false;}
+            clicar(/aceitar|concordo|permitir|tenho mais de 18|mais de 18|confirmar idade/i);
+            if ($tentativa >= 1) { clicar(/^futebol(\s*\(\d+\))?$/i); }
             window.scrollTo(0, document.body ? document.body.scrollHeight : 0);
             var t = document.body ? (document.body.innerText || '') : '';
             if (t.length < 200 && document.body) t = document.body.textContent || t;
-            PlacardLive.dados(t, location.href, $ultima);
-          } catch(e) { PlacardLive.dados('', location.href, $ultima); }
+            var d = document.title + ' | ' + document.readyState + ' | ' + t.length + ' car. | ' +
+                    t.replace(/\s+/g,' ').slice(0,140);
+            PlacardLive.dados(t, location.href, $ultima, d);
+          } catch(e) { PlacardLive.dados('', location.href, $ultima, 'erro JS: ' + e.message); }
         })()
         """.trimIndent()
         web.evaluateJavascript(js, null)
@@ -184,9 +204,11 @@ class MainActivity : Activity() {
 
     inner class Ponte {
         @JavascriptInterface
-        fun dados(texto: String, url: String, ultima: Boolean) {
+        fun dados(texto: String, url: String, ultima: Boolean, diagnostico: String) {
             val lidos = analisar(texto)
             runOnUiThread {
+                ultimoDiag = diagnostico
+                diag.text = diagnostico
                 if (!aLer) return@runOnUiThread
                 when {
                     lidos.isNotEmpty() -> {
@@ -199,14 +221,13 @@ class MainActivity : Activity() {
                         falhasSeguidas = 0
                         concluir("Sem jogos de futebol ao vivo agora no Placard · leitura das ${hora()}")
                     }
-                    ultima && texto.length > 300 -> {
-                        // Página carregou mas não encontrámos jogos: dizer a
-                        // verdade, com diagnóstico para o Vadinho reportar.
+                    ultima -> {
+                        // Última tentativa sem jogos: concluir com o
+                        // diagnóstico completo do que a página devolveu,
+                        // para a próxima iteração ser certeira.
                         jogos = emptyList()
-                        val resumo = texto.replace(Regex("\\s+"), " ").take(90)
-                        concluir("Sem jogos lidos (${hora()}, ${texto.length} caracteres): $resumo…")
+                        concluir("Sem jogos lidos às ${hora()}. Diagnóstico abaixo.")
                     }
-                    ultima -> falhar("Não consegui ler o Placard. A tentar outra vez…")
                     else -> estado.text = "A ler os jogos ao vivo do Placard…"
                 }
             }
