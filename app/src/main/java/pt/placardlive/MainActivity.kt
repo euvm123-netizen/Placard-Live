@@ -128,7 +128,11 @@ class MainActivity : Activity() {
         aLer = true
         val g = ++geracao
         estado.text = "A ler os jogos ao vivo do Placard…"
-        web.loadUrl("https://www.placard.pt/")
+        // Rota direta da lista ao vivo (antes abria a página inicial e
+        // tentava clicar em "ao vivo", o que falhava). noSW=1 desliga o
+        // service worker do feed Playtech/Mojito, que na WebView pode
+        // bloquear os dados; sem ele a ligação é direta por socket.
+        web.loadUrl("https://www.placard.pt/apostas/inplay?noSW=1")
         // Timeout: nunca ficar a "ler" para sempre.
         handler.postDelayed({
             if (g == geracao && aLer) falhar("A leitura demorou demasiado. A tentar outra vez…")
@@ -166,9 +170,9 @@ class MainActivity : Activity() {
           try {
             var els=[].slice.call(document.querySelectorAll('a,button,[role=tab],[role=button]'));
             function clicar(re){var e=els.find(function(x){return re.test((x.innerText||x.textContent||'').trim())}); if(e){e.click(); return true;} return false;}
-            clicar(/^(aceitar( todos)?|concordo|permitir( todos)?|ok)$/i);
-            if ($tentativa == 0) { clicar(/ao vivo|em direto|live/i); }
-            if ($tentativa == 1) { clicar(/^futebol/i); }
+            clicar(/^(aceitar( todos)?|concordo|permitir( todos)?|ok|sim,? tenho mais de 18|tenho mais de 18|confirmar)$/i);
+            if ($tentativa == 1) { clicar(/^futebol(\s*\(\d+\))?$/i); }
+            window.scrollTo(0, document.body ? document.body.scrollHeight : 0);
             var t = document.body ? (document.body.innerText || '') : '';
             if (t.length < 200 && document.body) t = document.body.textContent || t;
             PlacardLive.dados(t, location.href, $ultima);
@@ -197,9 +201,10 @@ class MainActivity : Activity() {
                     }
                     ultima && texto.length > 300 -> {
                         // Página carregou mas não encontrámos jogos: dizer a
-                        // verdade em vez de "a ler" para sempre.
+                        // verdade, com diagnóstico para o Vadinho reportar.
                         jogos = emptyList()
-                        concluir("Não encontrei jogos ao vivo nesta leitura (${hora()}). A tentar outra vez…")
+                        val resumo = texto.replace(Regex("\\s+"), " ").take(90)
+                        concluir("Sem jogos lidos (${hora()}, ${texto.length} caracteres): $resumo…")
                     }
                     ultima -> falhar("Não consegui ler o Placard. A tentar outra vez…")
                     else -> estado.text = "A ler os jogos ao vivo do Placard…"
@@ -222,7 +227,8 @@ class MainActivity : Activity() {
         val linhas = texto.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val resultado = mutableListOf<Jogo>()
         val quota = Regex("^\\d+[.,]\\d{2}$")
-        val minutoRe = Regex("^(\\d{1,3})\\s*['’′]$")
+        val minutoRe = Regex("^(\\d{1,3})\\s*(?:['’′]|:\\d{2})$")
+        val parteRe = Regex("(?i)^(1|2)\\.?ª?\\s*parte$")
         val placarRe = Regex("^(\\d+)\\s*[-–:]\\s*(\\d+)$")
         val ignorar = Regex("(?i)^(ao vivo|em direto|live|futebol|placard|entrar|registar|regista-te|apostar|apostas|início|menu|pesquisar|todos|hoje|amanhã|1|x|2|1x2|resultado final|mais mercados|ver mais)$")
         fun equipa(l: String) = l.length in 2..45 && !quota.matches(l) && !minutoRe.matches(l) &&
@@ -239,10 +245,16 @@ class MainActivity : Activity() {
                 var minuto: Int? = null; var gc: Int? = null; var gf: Int? = null
                 val equipas = mutableListOf<String>()
                 for (w in janela) {
-                    val m = minutoRe.find(w); val pl = placarRe.find(w)
+                    val m = minutoRe.find(w); val pl = placarRe.find(w); val pa = parteRe.find(w)
+                    // "Casa - Fora" numa só linha, formato habitual do Placard.
+                    val dupla = Regex("^(.{2,40}?)\\s+[-–]\\s+(.{2,40})$").find(w)
                     when {
                         m != null -> minuto = m.groupValues[1].toIntOrNull()
+                        pa != null && minuto == null -> minuto = if (pa.groupValues[1] == "1") 30 else 70
                         pl != null -> { gc = pl.groupValues[1].toInt(); gf = pl.groupValues[2].toInt() }
+                        dupla != null && equipa(dupla.groupValues[1]) && equipa(dupla.groupValues[2]) -> {
+                            equipas.add(dupla.groupValues[1].trim()); equipas.add(dupla.groupValues[2].trim())
+                        }
                         equipa(w) -> equipas.add(w)
                     }
                 }
