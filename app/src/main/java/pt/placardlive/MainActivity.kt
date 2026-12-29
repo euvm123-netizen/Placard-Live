@@ -76,7 +76,7 @@ class BaseDados(ctx: Context) : SQLiteOpenHelper(ctx, "placardlive.db", null, 1)
         else db.insert("matches", null, cv)
         if (j.estado == "finished" && contado == 0 && j.gc >= 0) {
             somarEquipa(db, j.casa, j.gc, j.gf); somarEquipa(db, j.fora, j.gf, j.gc)
-            db.execSQL("UPDATE matches SET contado=1 WHERE id=?", arrayOf(j.id))
+            db.execSQL("UPDATE matches SET contado=1 WHERE id=?", arrayOf<Any>(j.id))
         }
     }
 
@@ -428,7 +428,7 @@ class MainActivity : Activity() {
                     val live = score?.optString("live")?.takeIf { it.isNotBlank() && it != "null" } ?: continue
                     val placar = Regex("^(\\d+)\\s*[:\\-]\\s*(\\d+)$").find(live.trim()) ?: continue
                     gc = placar.groupValues[1].toInt(); gf = placar.groupValues[2].toInt()
-                    val periodo = score.optString("live_period")
+                    val periodo = score?.optString("live_period") ?: ""
                     minuto = when {
                         periodo.contains("Half-time", true) -> { intervalo = "$gc-$gf"; 45 }
                         else -> Regex("(\\d{1,3})\\s*'").find(periodo)?.groupValues?.get(1)?.toIntOrNull()
