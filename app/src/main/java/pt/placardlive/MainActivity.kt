@@ -336,16 +336,17 @@ class MainActivity : Activity() {
             var erro: String? = null
             var pre: List<Jogo>? = null; var live: List<Jogo>? = null; var fin: List<Jogo>? = null
             try {
-                live = lerFonte("live")
-                if (completo) { pre = lerFonte("prematch"); fin = lerFonte("finished") }
+                val liveLidos = lerFonte("live"); live = liveLidos
+                val preLidos = if (completo) lerFonte("prematch") else null; pre = preLidos
+                val finLidos = if (completo) lerFonte("finished") else null; fin = finLidos
                 // Base de dados e previsões fora da thread principal.
-                pre?.forEach { j ->
+                preLidos?.forEach { j ->
                     bd.guardarJogo(j)
                     val p = previsaoFinal(j, 0, 0, 90)
                     bd.guardarPrevisao(j.id, "pre", p, 0, substituir = false)
                     previsoesPre[j.id] = bd.previsao(j.id, "pre") ?: p
                 }
-                live.forEach { j ->
+                liveLidos.forEach { j ->
                     bd.guardarJogo(j)
                     val adaptada = previsaoFinal(j, j.gc, j.gf, max(0, 90 - j.minuto))
                     adaptadas[j.id] = adaptada
@@ -355,9 +356,9 @@ class MainActivity : Activity() {
                         fixas[j.id] = bd.previsao(j.id, "fixa") ?: adaptada
                     }
                 }
-                fin?.forEach { bd.guardarJogo(it) }
+                finLidos?.forEach { bd.guardarJogo(it) }
                 // Actualiza a cache de aprendizagem fora da thread principal.
-                listOfNotNull(pre, live, fin).flatten().forEach { j ->
+                listOfNotNull(preLidos, liveLidos, finLidos).flatten().forEach { j ->
                     factoresCache[j.casa] = bd.factores(j.casa)
                     factoresCache[j.fora] = bd.factores(j.fora)
                 }
@@ -374,9 +375,9 @@ class MainActivity : Activity() {
                     handler.postDelayed({ atualizar() }, espera)
                 } else {
                     falhas = 0
-                    if (pre != null) dados[0] = pre.sortedBy { it.kickoff }
-                    if (live != null) dados[1] = live
-                    if (fin != null) dados[2] = fin.sortedByDescending { it.kickoff }
+                    pre?.let { dados[0] = it.sortedBy { j -> j.kickoff } }
+                    live?.let { dados[1] = it }
+                    fin?.let { dados[2] = it.sortedByDescending { j -> j.kickoff } }
                     adaptadores.forEach { it.reconstruir() }
                     ultimaAtualizacao = System.currentTimeMillis() // relógio volta a zero
                     relogio.text = "0:00"
