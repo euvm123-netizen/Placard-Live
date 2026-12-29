@@ -580,7 +580,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(Color.rgb(249, 250, 251))
                 setPadding(dp(6), dp(4), dp(6), dp(4))
-                layoutParams = ListView.LayoutParams(-1, -2)
+                layoutParams = android.widget.AbsListView.LayoutParams(-1, -2)
             }
             val linha = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
